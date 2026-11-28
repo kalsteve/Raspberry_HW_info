@@ -1,90 +1,159 @@
 #include "socket_server.h"
-// pthread_mutex_t 타입의 전역 변수 g_mutex를 선언한다.
 
+#include "hwmoniter.h"
+#include "toJson.h"
 
-void connection(Client *client) // getCommand 구조체를 인자로 받는 connection 함수를 정의한다.
+#include <errno.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t stop_requested;
+
+static void request_stop(int signal_number)
 {
-    int optvalue = 1; // setsockopt 함수의 인자로 사용할 변수를 선언한다.
-    int serv_sock;                  // 서버 소켓 파일 디스크립터를 저장할 변수를 선언한다.
-    struct sockaddr_in serv_addr;   // 서버 주소 정보를 저장할 구조체를 선언한다.
-    struct sockaddr_in clint_addr;  // 클라이언트 주소 정보를 저장할 구조체를 선언한다.
-    socklen_t clnt_addr_size;    // 클라이언트 주소 정보 구조체의 크기를 저장할 변수를 선언한다.
-    
-    printf("Server init\n"); // 서버를 초기화한다.
-    
-
-    printf("Server Start\n"); // 서버가 시작되었음을 출력한다.
-    // pthread_mutex_t 타입의 g_mutex 변수를 초기화한다.
-    //pthread_mutex_init(&g_mutex, NULL);
-
-    printf("set sever socket\n"); // 서버 소켓을 설정한다.
-    serv_sock = socket(PF_INET, SOCK_STREAM, 0); // 서버 소켓을 생성하고 소켓 파일 디스크립터를 serv_sock 변수에 저장한다.
-    if (serv_sock == -1)                         // 소켓 생성에 실패한 경우
-    {
-        perror("Server error!"); // 에러 메시지를 출력한다.
-        exit(EXIT_FAILURE);      // 프로그램을 종료한다.
-    }
-
-    printf("set server address\n"); // 서버 주소를 설정한다.
-    memset(&serv_addr, 0, sizeof(serv_addr)); // 서버 주소 정보 구조체를 초기화한다.
-    serv_addr.sin_family = AF_INET;           // IPv4 주소 체계를 사용한다.
-    serv_addr.sin_addr.s_addr = htonl(INADDR_ANY); // 모든 인터페이스에서 접속을 허용한다.
-    serv_addr.sin_port = htons(SERV_PORT);          // 서버 포트 번호를 저장한다.
-
-    printf("bind server socket\n"); // 서버 소켓에 주소 정보를 바인딩한다.
-    if (bind(serv_sock, (struct sockaddr *)&serv_addr, sizeof(serv_addr)) == -1)
-    {
-        perror("Server-bind() error!"); // 에러 메시지를 출력한다.
-        exit(EXIT_FAILURE);             // 프로그램을 종료한다.
-    }
-
-    printf("listen server socket\n"); // 서버 소켓을 대기 상태로 전환한다.
-    if (listen(serv_sock, BACKLOG) == -1)
-    {
-        perror("listen() error!"); // 에러 메시지를 출력한다.
-        exit(EXIT_FAILURE);        // 프로그램을 종료한다.
-    }
-
-    printf("wait before accept client socket\n"); // 클라이언트의 접속을 대기한다.
-    clnt_addr_size = sizeof(clint_addr);          // 클라이언트 주소 정보 구조체의 크기를 저장한다.
-    client->socket = accept(serv_sock, (struct sockaddr *)&clint_addr, &clnt_addr_size);
-    if (client->socket == -1) // 클라이언트의 접속에 실패한 경우
-    {
-        perror("accept() error!"); // 에러 메시지를 출력한다.
-        exit(EXIT_FAILURE);        // 프로그램을 종료한다.
-    }
-
-    printf("accept client socket\n"); // 클라이언트의 접속을 수락한다.
-    printf("client ip : %s\n", inet_ntoa(clint_addr.sin_addr)); // 클라이언트의 IP 주소를 출력한다.
-    printf("client port : %d\n", ntohs(clint_addr.sin_port));   // 클라이언트의 포트 번호를 출력한다.
-
-    response(client); // 클라이언트로부터 받은 명령어를 처리하는 함수를 호출한다.
-
-    close(serv_sock); // 서버 소켓을 닫는다.
-
+    (void)signal_number;
+    stop_requested = 1;
 }
 
-void response(Client* client)
+static int open_listener(void)
 {
-    
-    while(1)
-    {
-        char data[strlen(client->data)+1]; // 클라이언트로부터 받은 명령어를 저장할 배열을 선언한다.
-        memset(data, 0, sizeof(data)); // data 배열을 초기화한다.
-        
-        int str_len = read(client->socket, data, sizeof(data)); // 클라이언트로부터 명령어를 받는다.
-        if (str_len == -1 || str_len == 0)                            // 클라이언트와의 연결이 끊어진 경우
-        {
-            printf("FD[%d]의 연결이 끊어졌습니다.\n", client->socket); // 연결이 끊어졌음을 출력한다.
-            close(client->socket);                                     // 소켓을 닫는다.
-            break;                                    // 스레드를 종료한다.
-        }
-        printf("FD[%d] : RCV : %s",client->socket, data);
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    if (listener == -1)
+        return -1;
 
-        memset(data, 0, sizeof(data));
-        strcpy(data, client->data);
-        str_len = write(client->socket, data, strlen(data)+1);
-        printf("FD[%d] : SND : %d byte",client->socket, str_len);
-
+    int reuse = 1;
+    struct sockaddr_in address = {
+        .sin_family = AF_INET,
+        .sin_port = htons(SERVER_PORT),
+        .sin_addr.s_addr = htonl(INADDR_ANY)
+    };
+    if (setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) == -1 ||
+        bind(listener, (struct sockaddr *)&address, sizeof(address)) == -1 ||
+        listen(listener, 10) == -1) {
+        int error = errno;
+        close(listener);
+        errno = error;
+        return -1;
     }
+    return listener;
+}
+
+static int send_snapshot(int client, const HwInfo *hw)
+{
+    struct json_object *snapshot = hw_to_json(hw);
+    if (!snapshot)
+        return -1;
+
+    const char *data = json_object_to_json_string(snapshot);
+    if (!data) {
+        json_object_put(snapshot);
+        return -1;
+    }
+    size_t remaining = strlen(data) + 1;
+    while (remaining && !stop_requested) {
+        ssize_t sent = send(client, data, remaining, MSG_NOSIGNAL);
+        if (sent == -1 && errno == EINTR)
+            continue;
+        if (sent <= 0)
+            break;
+        data += sent;
+        remaining -= (size_t)sent;
+    }
+    json_object_put(snapshot);
+    return remaining ? -1 : 0;
+}
+
+static long long monotonic_ms(void)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) == -1)
+        return -1;
+    return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+int server_run(const char *interface)
+{
+    struct sigaction action = {.sa_handler = request_stop};
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGINT, &action, NULL) == -1 || sigaction(SIGTERM, &action, NULL) == -1)
+        return -1;
+
+    HwInfo hw = {0};
+    hw_read_board(&hw.board);
+    if (hw_sample(&hw, interface) == -1)
+        return -1;
+
+    int listener = open_listener();
+    if (listener == -1) {
+        int error = errno;
+        hw_clear(&hw);
+        errno = error;
+        return -1;
+    }
+
+    int client = -1;
+    long long next_sample = 0;
+    int result = 0;
+    while (!stop_requested) {
+        long long now = monotonic_ms();
+        if (now == -1) {
+            result = -1;
+            break;
+        }
+        if (next_sample == 0)
+            next_sample = now + 1000;
+        if (now >= next_sample) {
+            if (hw_sample(&hw, interface) == -1)
+                perror("Refreshing hardware metrics");
+            next_sample = now + 1000;
+        }
+
+        struct pollfd ready = {.fd = client == -1 ? listener : client, .events = POLLIN};
+        int status = poll(&ready, 1, (int)(next_sample - now));
+        if (status == -1) {
+            if (errno == EINTR)
+                continue;
+            result = -1;
+            break;
+        }
+        if (status == 0 || stop_requested)
+            continue;
+
+        if (client == -1) {
+            client = accept(listener, NULL, NULL);
+            if (client == -1) {
+                if (errno == EINTR || errno == ECONNABORTED)
+                    continue;
+                result = -1;
+                break;
+            }
+            struct timeval timeout = {.tv_sec = 1};
+            if (setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == -1) {
+                close(client);
+                client = -1;
+            }
+        } else {
+            char request[2048];
+            ssize_t received = recv(client, request, sizeof(request), 0);
+            if (received == -1 && errno == EINTR)
+                continue;
+            if (received <= 0 || send_snapshot(client, &hw) == -1) {
+                close(client);
+                client = -1;
+            }
+        }
+    }
+    int error = errno;
+    if (client != -1)
+        close(client);
+    close(listener);
+    hw_clear(&hw);
+    errno = error;
+    return result;
 }

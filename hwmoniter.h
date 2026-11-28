@@ -1,113 +1,51 @@
-#ifndef _HWMONITOR_H_
-#define _HWMONITOR_H_
+#ifndef HWMONITER_H
+#define HWMONITER_H
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/statvfs.h>
+#include <stddef.h>
+#include <time.h>
 
-#define MAX(a,b) (((a)>(b))?(a):(b))
+typedef struct {
+    char model[256], hardware[256], version[256], serial_number[256];
+    char linux_version[1024];
+} BoardInfo;
 
-typedef struct board_info_
-{
-    char *model;
-    char *hardware;
-    char *version;
-    char *serial_number;
-    char *linux_version;
-}board_info;
-
-typedef struct Cpu_data_
-{
-    unsigned long long int cpu_total_time;
-    unsigned long long int cpu_user_time;
-    unsigned long long int cpu_nice_time;
-    unsigned long long int cpu_system_time;
-    unsigned long long int cpu_idle_time;
-    unsigned long long int cpu_iowait_time;
-    unsigned long long int cpu_irq_time;
-    unsigned long long int cpu_softirq_time;
-    unsigned long long int cpu_steal_time;
-    unsigned long long int cpu_guest_time;
-    unsigned long long int cpu_guest_nice;
-
-    unsigned long long int cpu_total_time_period;
-    unsigned long long int cpu_user_time_period;
-    unsigned long long int cpu_nice_time_period;
-    unsigned long long int cpu_system_time_period;
-    unsigned long long int cpu_idle_time_period;
-    unsigned long long int cpu_iowait_time_period;
-    unsigned long long int cpu_irq_time_period;
-    unsigned long long int cpu_softirq_time_period;
-    unsigned long long int cpu_steal_time_period;
-    unsigned long long int cpu_guest_time_period;
-    unsigned long long int cpu_guest_nice_period;
-
-}Cpu_data;
-
-
-typedef struct Cpu_info_
-{
-    Cpu_data cpu_data;
+typedef struct {
+    int number;
+    unsigned long long total, idle, clock;
     double usage;
-    unsigned long long int clock;
-    double temp;
-}Cpu_info;
+} CpuInfo;
 
-typedef struct Ram_info_
-{
-    double usage;
-    unsigned long long int total;
-    unsigned long long int used;
-    unsigned long long int available;
-    unsigned long long int free;
-}Ram_info;
-
-typedef struct Disk_info_
-{
+typedef struct {
     char *name;
+    unsigned long long total, used, free;
     double usage;
-    unsigned long long int total_size;
-    unsigned long long int used_size;
-    unsigned long long int free_size;
-}Disk_info;
+} DiskInfo;
 
-typedef struct Network_info
-{
-    unsigned long int receive_bytes;
-    unsigned long long int receive_bytes_period;
+typedef struct {
+    unsigned long long total, used, free;
+    double usage;
+} RamInfo;
 
-    unsigned long long int transmit_bytes;
-    unsigned long long int transmit_bytes_period;
+typedef struct {
+    unsigned long long rx, tx, rx_rate, tx_rate;
+    double rx_percent, tx_percent;
+    struct timespec sampled_at;
+    int has_sample;
+} NetworkInfo;
 
-    unsigned long long int receive_per_second;
-    unsigned long long int receive_per_second_period;
-    unsigned long long int transmit_per_second;
-    unsigned long long int transmit_per_second_period;
+typedef struct {
+    BoardInfo board;
+    CpuInfo *cpus;
+    size_t cpu_count;
+    double temperature;
+    DiskInfo *disks;
+    size_t disk_count;
+    RamInfo ram;
+    NetworkInfo network;
+} HwInfo;
 
-    double receive_percent;
-    double transmit_percent;
-}Network_info;
-
-typedef struct Hw_info_ 
-{
-    int cpu_count;
-    int disk_count;
-    board_info board_info;
-    Cpu_info *cpu_info;
-    Ram_info ram_info;
-    Disk_info *disk_info;
-    Network_info network_info;
-}Hw_info;
-
-Hw_info* Hw_info_new();
-int Hw_info_delete(Hw_info *);
-int initDiskinfo(Hw_info *);
-int initCpuinfo(Hw_info *);
-int getBoardInfo(Hw_info *);
-int getDiskInfo(Hw_info *);
-int getNetworkInfo(Hw_info *);
-int getRamInfo(Hw_info *);
-int getCpusInfo(Hw_info *);
+void hw_read_board(BoardInfo *board);
+int hw_sample(HwInfo *hw, const char *interface);
+void hw_clear(HwInfo *hw);
 
 #endif

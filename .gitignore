@@ -6,3 +6,4 @@ main
 socket_server
 test
 toJson
+/tests/metrics

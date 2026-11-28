@@ -1,12 +1,10 @@
-#ifndef _TOJSON_H_
-#define _TOJSON_H_
+#ifndef TO_JSON_H
+#define TO_JSON_H
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include <json-c/json_object.h>
 
-#include <json-c/json.h>
 #include "hwmoniter.h"
 
-json_object* hwInfoToJson(Hw_info *);
+struct json_object *hw_to_json(const HwInfo *hw);
+
 #endif
