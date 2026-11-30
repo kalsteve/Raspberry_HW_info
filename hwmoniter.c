@@ -63,6 +63,30 @@ static unsigned long long read_frequency(int number)
     return frequency;
 }
 
+static double cpu_usage(const CpuInfo *current, const CpuInfo *previous)
+{
+    if (current->total_ticks <= previous->total_ticks ||
+        current->idle_ticks < previous->idle_ticks)
+        return 0.0;
+
+    unsigned long long total = current->total_ticks - previous->total_ticks;
+    unsigned long long idle = current->idle_ticks - previous->idle_ticks;
+    return idle <= total ? 100.0 * (total - idle) / total : 0.0;
+}
+
+static double read_temperature(void)
+{
+    FILE *file = fopen("/sys/class/thermal/thermal_zone0/temp", "r");
+    if (!file)
+        return 0.0;
+
+    long millidegrees = 0;
+    if (fscanf(file, "%ld", &millidegrees) != 1)
+        millidegrees = 0;
+    fclose(file);
+    return millidegrees / 1000.0;
+}
+
 static int sample_cpu(HwInfo *next, const HwInfo *previous)
 {
     FILE *file = fopen("/proc/stat", "r");
@@ -94,20 +118,14 @@ static int sample_cpu(HwInfo *next, const HwInfo *previous)
 
         CpuInfo cpu = {
             .number = label[3] ? atoi(label + 3) : -1,
-            .total = user + nice + system + idle + wait + irq + softirq + steal,
-            .idle = idle + wait
+            // guest 시간은 이미 user와 nice에 포함되어 있다.
+            .total_ticks = user + nice + system + idle + wait + irq + softirq + steal,
+            .idle_ticks = idle + wait
         };
         while (prior < previous->cpu_count && previous->cpus[prior].number < cpu.number)
             ++prior;
-        if (prior < previous->cpu_count && previous->cpus[prior].number == cpu.number) {
-            const CpuInfo *old = &previous->cpus[prior];
-            if (cpu.total > old->total && cpu.idle >= old->idle) {
-                unsigned long long elapsed = cpu.total - old->total;
-                unsigned long long idle_delta = cpu.idle - old->idle;
-                if (idle_delta <= elapsed)
-                    cpu.usage = 100.0 * (elapsed - idle_delta) / elapsed;
-            }
-        }
+        if (prior < previous->cpu_count && previous->cpus[prior].number == cpu.number)
+            cpu.usage = cpu_usage(&cpu, &previous->cpus[prior]);
         if (cpu.number >= 0)
             cpu.clock = read_frequency(cpu.number);
         next->cpus[next->cpu_count++] = cpu;
@@ -119,13 +137,7 @@ static int sample_cpu(HwInfo *next, const HwInfo *previous)
         return -1;
     }
 
-    file = fopen("/sys/class/thermal/thermal_zone0/temp", "r");
-    if (file) {
-        long millidegrees;
-        if (fscanf(file, "%ld", &millidegrees) == 1)
-            next->temperature = millidegrees / 1000.0;
-        fclose(file);
-    }
+    next->temperature = read_temperature();
     return 0;
 }
 
@@ -224,11 +236,12 @@ static int sample_network(NetworkInfo *next, const NetworkInfo *previous, const 
         if (strcmp(name, interface) != 0)
             continue;
 
-        unsigned long long rx[8], tx;
-        if (sscanf(separator + 1, "%llu %llu %llu %llu %llu %llu %llu %llu %llu",
-                   &rx[0], &rx[1], &rx[2], &rx[3], &rx[4], &rx[5], &rx[6], &rx[7], &tx) == 9) {
-            next->rx = rx[0];
-            next->tx = tx;
+        // /proc/net/dev는 수신 통계 8개 뒤에 송신 바이트를 기록한다.
+        unsigned long long rx_bytes, tx_bytes;
+        if (sscanf(separator + 1, "%llu %*s %*s %*s %*s %*s %*s %*s %llu",
+                   &rx_bytes, &tx_bytes) == 2) {
+            next->rx = rx_bytes;
+            next->tx = tx_bytes;
             next->has_sample = 1;
         }
         break;
@@ -267,6 +280,7 @@ void hw_clear(HwInfo *hw)
 
 int hw_sample(HwInfo *hw, const char *interface)
 {
+    // 수집에 실패하면 직전 스냅샷을 그대로 제공한다.
     HwInfo next = {.board = hw->board};
     if (sample_cpu(&next, hw) == -1 || sample_ram(&next.ram) == -1 ||
         sample_disks(&next) == -1 ||
