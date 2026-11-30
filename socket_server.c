@@ -13,6 +13,13 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+enum {
+    LISTEN_BACKLOG = 10,
+    SAMPLE_INTERVAL_MS = 1000,
+    REQUEST_BUFFER_SIZE = 2048,
+    SEND_TIMEOUT_SECONDS = 1
+};
+
 static volatile sig_atomic_t stop_requested;
 
 static void request_stop(int signal_number)
@@ -35,7 +42,7 @@ static int open_listener(void)
     };
     if (setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) == -1 ||
         bind(listener, (struct sockaddr *)&address, sizeof(address)) == -1 ||
-        listen(listener, 10) == -1) {
+        listen(listener, LISTEN_BACKLOG) == -1) {
         int error = errno;
         close(listener);
         errno = error;
@@ -67,6 +74,24 @@ static int send_snapshot(int client, const HwInfo *hw)
     }
     json_object_put(snapshot);
     return remaining ? -1 : 0;
+}
+
+static int set_client_send_timeout(int client)
+{
+    struct timeval timeout = {.tv_sec = SEND_TIMEOUT_SECONDS};
+    return setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+}
+
+// 기존 클라이언트는 데이터를 보낸 뒤 NUL로 끝나는 JSON 응답을 기다린다.
+static int reply_to_request(int client, const HwInfo *hw)
+{
+    char request[REQUEST_BUFFER_SIZE];
+    ssize_t received = recv(client, request, sizeof(request), 0);
+    if (received == -1 && errno == EINTR)
+        return 0;
+    if (received <= 0)
+        return -1;
+    return send_snapshot(client, hw);
 }
 
 static long long monotonic_ms(void)
@@ -107,14 +132,18 @@ int server_run(const char *interface)
             break;
         }
         if (next_sample == 0)
-            next_sample = now + 1000;
+            next_sample = now + SAMPLE_INTERVAL_MS;
         if (now >= next_sample) {
             if (hw_sample(&hw, interface) == -1)
                 perror("Refreshing hardware metrics");
-            next_sample = now + 1000;
+            next_sample = now + SAMPLE_INTERVAL_MS;
         }
 
-        struct pollfd ready = {.fd = client == -1 ? listener : client, .events = POLLIN};
+        // 연결 중에는 해당 클라이언트의 요청만 처리한다.
+        struct pollfd ready = {
+            .fd = client == -1 ? listener : client,
+            .events = POLLIN
+        };
         int status = poll(&ready, 1, (int)(next_sample - now));
         if (status == -1) {
             if (errno == EINTR)
@@ -133,20 +162,14 @@ int server_run(const char *interface)
                 result = -1;
                 break;
             }
-            struct timeval timeout = {.tv_sec = 1};
-            if (setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == -1) {
+            if (set_client_send_timeout(client) == -1) {
+                perror("Setting client send timeout");
                 close(client);
                 client = -1;
             }
-        } else {
-            char request[2048];
-            ssize_t received = recv(client, request, sizeof(request), 0);
-            if (received == -1 && errno == EINTR)
-                continue;
-            if (received <= 0 || send_snapshot(client, &hw) == -1) {
-                close(client);
-                client = -1;
-            }
+        } else if (reply_to_request(client, &hw) == -1) {
+            close(client);
+            client = -1;
         }
     }
     int error = errno;
